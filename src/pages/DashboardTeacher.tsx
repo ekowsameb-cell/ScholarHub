@@ -10,6 +10,8 @@ import { useAuth } from '../context/AuthContext';
 import { StudentActivityPicker } from '../components/StudentActivityPicker';
 import { StudentProfileModal } from '../components/StudentProfileModal';
 import { StaffPayslipVault } from '../components/StaffPayslipVault';
+import { generateLessonPlan } from '../services/aiService';
+import { sanitizeLessonHtml } from '../utils/sanitizeHtml';
 import { Users, BookOpen, ClipboardCheck, CheckCircle, Send, FileText, PenLine, Calendar, Eye, DollarSign } from 'lucide-react';
 import { generateTeacherReport } from '../utils/reportGenerator';
 
@@ -96,17 +98,19 @@ export const DashboardTeacher = ({ tab }: Props) => {
   const handleGeneratePlan = async () => {
     if (!planTopic) return;
     setPlanGenerating(true);
-    // Simulate AI generation (replace with real aiService call if available)
-    await new Promise(r => setTimeout(r, 1200));
-    setPlanContent(`<h4>Starter Activity</h4>
-<p>Begin with a quick think-pair-share on: "Where do we see ${planTopic} in everyday life?"</p>
-<h4>Main Activity</h4>
-<p>Introduce key concepts of ${planTopic}. Use real-world Ghanaian examples to anchor understanding. Group activity: apply concepts to solve practical problems.</p>
-<h4>Plenary</h4>
-<p>Exit ticket: Students write one thing they learned and one question they still have about ${planTopic}.</p>
-<h4>Resources</h4>
-<p>GES textbook, chalk and board, local context examples.</p>`);
-    setPlanGenerating(false);
+    const subject = subjects.find(s => s.subjectId === selectedSubject);
+    try {
+      const { content } = await generateLessonPlan({
+        topic: planTopic,
+        strand: planStrand,
+        indicators: planIndicators,
+        classId: subject?.classId || '',
+        subjectName: subject?.name || '',
+      });
+      setPlanContent(content);
+    } finally {
+      setPlanGenerating(false);
+    }
   };
 
   const handleSavePlan = (submit: boolean) => {
@@ -407,7 +411,7 @@ export const DashboardTeacher = ({ tab }: Props) => {
                 {planGenerating ? '⏳ Generating…' : '✨ AI Generate Content'}
               </button>
               {planContent && (
-                <div style={{ background: 'var(--bg-secondary)', borderRadius: 'var(--radius-sm)', padding: '0.75rem', fontSize: '0.8rem', maxHeight: 180, overflowY: 'auto' }} dangerouslySetInnerHTML={{ __html: planContent }} />
+                <div style={{ background: 'var(--bg-secondary)', borderRadius: 'var(--radius-sm)', padding: '0.75rem', fontSize: '0.8rem', maxHeight: 180, overflowY: 'auto' }} dangerouslySetInnerHTML={{ __html: sanitizeLessonHtml(planContent) }} />
               )}
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => handleSavePlan(false)} disabled={planSaving || !planTopic}>
@@ -513,7 +517,7 @@ export const DashboardTeacher = ({ tab }: Props) => {
                     <div className="text-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>{log.content.slice(0, 75)}...</div>
                   </div>
                   <span className={`badge ${log.status === 'Delivered' ? 'badge-success' : 'badge-warning'}`}>
-                    {log.status === 'Delivered' ? 'Dispatched ✓' : 'Pending Sync'}
+                    {log.status === 'Delivered' ? 'Delivered ✓' : 'Opened in SMS app'}
                   </span>
                 </div>
               ));

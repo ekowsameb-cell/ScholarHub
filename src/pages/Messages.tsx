@@ -112,7 +112,7 @@ export const Messages: React.FC = () => {
     if (!st) return;
     const parentUser = users.find(u => u.uid === st.parentId);
     setSmsName(parentUser?.fullName || `Parent of ${st.fullName}`);
-    setSmsPhone(parentUser?.phone || st.phone || '+233241234567');
+    setSmsPhone(parentUser?.phone || st.phone || '');
     setSmsContent(
       st.currentBalance > 0
         ? `ScholarHub ERP Alert: Dear ${parentUser?.fullName || 'Parent'}, kindly note that ${st.fullName} has an outstanding fee balance of GHS ${st.currentBalance.toFixed(2)}. Please make payment at the Bursar office. Thank you.`
@@ -131,7 +131,7 @@ export const Messages: React.FC = () => {
     });
     setSmsContent('');
     reloadData();
-    showNotification(`📲 SMS dispatched to ${smsPhone}`);
+    showNotification(`📲 SMS opened in your SMS app for ${smsPhone}`);
   };
 
   // ── Helpers ──────────────────────────────────────────────

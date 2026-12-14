@@ -28,7 +28,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const transactions = dbGetTransactions().filter(t => t.studentId === student.studentId);
 
   const studentClass = classes.find(c => c.classId === student.classId);
-  const parent = users.find(u => u.uid === student.parentId || u.role === 'Parent');
+  const parent = users.find(u => u.uid === student.parentId && u.role === 'Parent');
   const classTeacher = studentClass ? users.find(u => u.uid === studentClass.classTeacherId) : null;
 
   const showToast = (msg: string) => {
@@ -62,8 +62,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const houseStyle = houseColors[student.house] || { bg: 'rgba(99, 102, 241, 0.15)', border: '#6366f1', text: '#6366f1' };
 
   const handleSendSMSAlert = async () => {
-    const parentPhone = parent?.phone || student.parentContact || '+233241234567';
+    const parentPhone = parent?.phone || student.parentContact || '';
     const parentName = parent?.fullName || 'Parent';
+    if (!parentPhone) {
+      showToast('No parent phone number is on file for this student.');
+      return;
+    }
     if (student.currentBalance > 0) {
       await sendFeeReminderSMS({
         studentName: student.fullName,
@@ -71,7 +75,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
         parentPhone,
         balance: student.currentBalance
       });
-      showToast(`📲 Fee reminder SMS dispatched to ${parentPhone}`);
+      showToast(`📲 Fee reminder opened in your SMS app for ${parentPhone}`);
     } else {
       await sendSMS({
         recipientPhone: parentPhone,
@@ -79,7 +83,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
         messageType: 'Direct_Message',
         content: `ScholarHub ERP: Dear ${parentName}, your ward ${student.fullName} has an attendance rate of ${calculatedAttendanceRate}%. Thank you!`
       });
-      showToast(`📲 Performance SMS dispatched to ${parentPhone}`);
+      showToast(`📲 Attendance message opened in your SMS app for ${parentPhone}`);
     }
   };
 

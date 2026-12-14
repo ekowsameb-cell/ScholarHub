@@ -45,13 +45,17 @@ export const sendSMS = async ({
   openNativeSMS = true
 }: SendSMSParams): Promise<SMSLog> => {
   const cleanPhone = recipientPhone.replace(/\s+/g, '');
+  if (!cleanPhone) {
+    throw new Error('No phone number on file for this contact.');
+  }
   const log: SMSLog = {
     id: `sms-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-    recipientPhone: cleanPhone || '+233241234567',
+    recipientPhone: cleanPhone,
     recipientName,
     messageType,
     content,
-    status: 'Delivered',
+    // We only hand the message to the device's SMS app; we cannot confirm delivery.
+    status: 'Sent',
     timestamp: new Date().toISOString()
   };
 
@@ -104,13 +108,13 @@ export const sendFeeReminderSMS = async (params: {
   });
 };
 
-// Helper: Find parent phone number for a student
-export const getParentPhoneForStudent = (parentId: string, defaultPhone = '+233241234567'): { name: string; phone: string } => {
+// Helper: Find the parent linked to a student. Returns an empty phone when no parent is linked,
+// so callers never message a different family or a placeholder number.
+export const getParentPhoneForStudent = (parentId: string, fallbackPhone = ''): { name: string; phone: string } => {
   const users = dbGetUsers();
-  const parent = users.find(u => u.uid === parentId || u.role === 'Parent');
+  const parent = parentId ? users.find(u => u.uid === parentId && u.role === 'Parent') : undefined;
   return {
     name: parent?.fullName || 'Parent',
-    phone: parent?.phone || defaultPhone
+    phone: parent?.phone || fallbackPhone
   };
 };
-
