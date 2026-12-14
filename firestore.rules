@@ -1,79 +1,139 @@
 rules_version = '2';
 
 // ============================================================================
-// ScholarHub ERP — Firestore security rules (HARDENED TARGET)
+// ScholarHub ERP — Firestore security rules
 //
-// NOTE: These rules enforce authorization via Firebase Auth *custom claims*
-// (role, schoolId). The current app uses a localStorage session ("mock login")
-// and does NOT yet mint these claims, so cloud writes/reads are denied by
-// design until a real auth + claims system lands (see ARCHITECTURE.md §4).
-// The app remains fully functional local-first from localStorage.
+// Authorization comes from Firebase Auth custom claims (role, schoolId), set by the
+// `syncUserAccount` Cloud Function and `functions/scripts/bootstrap-owner.js`.
+// Every document carries a schoolId; nobody can read or write another school's data.
+// Parents can read only their own children's records plus non-personal school data.
 //
-// Activate with:  firebase deploy --only firestore   (requires `firebase login`)
-// (The GitHub Actions hosting deploy does NOT push rules.)
+// Deployed by .github/workflows/deploy.yml (or: firebase deploy --only firestore).
 // ============================================================================
 
 service cloud.firestore {
-  // ----------------------------------------------------------------
-  // Helper functions
-  // ----------------------------------------------------------------
-  function isSignedIn() {
-    return request.auth != null;
-  }
-
-  function role() {
-    return request.auth.token.role;
-  }
-
-  function schoolId() {
-    return request.auth.token.schoolId;
-  }
-
-  // A document may be touched only if it belongs to the caller's school.
-  function sameSchool(res) {
-    return res.data.schoolId == schoolId();
-  }
-
-  // Role allowed to write a given collection.
-  function canWrite(collection) {
-    return role() in ['Owner', 'Admin']
-      || (collection == 'grades'         && role() in ['Teacher', 'HOD', 'Headmaster', 'Admin', 'Owner'])
-      || (collection == 'attendance'      && role() in ['Teacher', 'Admin', 'Owner'])
-      || (collection == 'feeTransactions'  && role() in ['Cashier', 'Admin', 'Owner'])
-      || (collection == 'lessonPlans'     && role() in ['Teacher', 'HOD', 'Headmaster', 'Admin', 'Owner'])
-      || (collection == 'users'           && role() in ['Owner', 'Admin']);
-  }
-
-  // ----------------------------------------------------------------
-  // Collection rules
-  // ----------------------------------------------------------------
   match /databases/{database}/documents {
-    // Connectivity probe – any signed-in user can read (used by OfflineBanner)
-    match /connectivity/{docId} {
-      allow read: if isSignedIn();
+
+    // ---------------------------------------------------------------- helpers
+    function isSignedIn() { return request.auth != null; }
+    function role() { return request.auth.token.role; }
+    function schoolId() { return request.auth.token.schoolId; }
+    function hasSchool() { return isSignedIn() && schoolId() is string; }
+    function isStaff() { return hasSchool() && role() in ['Owner', 'Admin', 'Headmaster', 'HOD', 'Teacher', 'Cashier']; }
+    function isParent() { return hasSchool() && role() == 'Parent'; }
+    function inMySchool() { return resource.data.schoolId == schoolId(); }
+    function staysInMySchool() { return request.resource.data.schoolId == schoolId(); }
+    function myChild(studentId) {
+      return get(/databases/$(database)/documents/students/$(studentId)).data.parentId == request.auth.uid;
     }
 
-    // School-scoped collections
-    match /{c=users|students|classes|subjects|grades|attendance|feeTransactions|
-              lessonPlans|approvals|tasks|timetable|assignments|
-              compensationProfiles|salaryApprovals|payrollLedger}/{docId} {
-      allow read:  if isSignedIn() && sameSchool(resource);
-      allow write: if isSignedIn()
-                   && schoolId() == request.resource.data.schoolId
-                   && canWrite(c);
+    // Which roles may create/update/delete each school collection.
+    function canWrite(c) {
+      return role() in ['Owner', 'Admin']
+        || (c in ['grades', 'lessonPlans'] && role() in ['Headmaster', 'HOD', 'Teacher'])
+        || (c == 'attendance' && role() in ['Headmaster', 'Teacher'])
+        || (c in ['approvals', 'tasks'] && role() in ['Headmaster', 'HOD', 'Teacher', 'Cashier'])
+        || (c in ['feeTransactions', 'invoices', 'payments', 'expenses', 'supplierInvoices', 'journalEntries'] && role() == 'Cashier')
+        || (c == 'auditLogs' && isStaff());
     }
 
-    // Messages – only participants may read; sender may create.
+    // ---------------------------------------------------------------- schools
+    match /schools/{sid} {
+      allow read: if hasSchool() && sid == schoolId();
+      allow update: if hasSchool() && sid == schoolId() && role() == 'Owner'
+                    && request.resource.data.schoolId == sid;
+    }
+
+    // ---------------------------------------------------------------- users
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || (isStaff() && inMySchool()));
+      // Owner/Admin manage profiles in their school; only an Owner can create or edit an Owner.
+      allow create, update: if hasSchool() && role() in ['Owner', 'Admin'] && staysInMySchool()
+                            && request.resource.data.uid == uid
+                            && (resource == null || inMySchool())
+                            && ((request.resource.data.role != 'Owner' && (resource == null || resource.data.role != 'Owner'))
+                                || role() == 'Owner');
+      // Anyone may update their own profile details, but not role, school, status or email.
+      allow update: if isSignedIn() && request.auth.uid == uid
+                    && !request.resource.data.diff(resource.data).affectedKeys()
+                        .hasAny(['role', 'schoolId', 'isActive', 'email', 'uid']);
+      allow delete: if hasSchool() && role() in ['Owner', 'Admin'] && inMySchool() && resource.data.role != 'Owner';
+    }
+
+    // ---------------------------------------------------------------- students
+    match /students/{id} {
+      allow read: if (isStaff() && inMySchool())
+                  || (isParent() && inMySchool() && resource.data.parentId == request.auth.uid);
+      allow create: if isStaff() && role() in ['Owner', 'Admin'] && staysInMySchool();
+      allow delete: if isStaff() && role() in ['Owner', 'Admin'] && inMySchool();
+      allow update: if isStaff() && inMySchool() && staysInMySchool()
+                    && (role() in ['Owner', 'Admin']
+                        // Cashier may only change the fee balance (when recording a payment).
+                        || (role() == 'Cashier' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentBalance', 'schoolId', 'id']))
+                        // Teachers keep attendance rates up to date.
+                        || (role() in ['Headmaster', 'Teacher'] && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendanceRate', 'schoolId', 'id'])));
+    }
+
+    // ------------------------------------------------ grouped school collections
+    // (One wildcard match; each group's rules are guarded by its collection list.)
+    match /{c}/{id} {
+      // Per-student records: staff in the school, or the parent of that student.
+      allow read: if c in ['grades', 'feeTransactions']
+                  && ((isStaff() && inMySchool()) || (isParent() && inMySchool() && myChild(resource.data.studentId)));
+
+      // Non-personal school data parents may also see.
+      allow read: if c in ['classes', 'subjects', 'timetable'] && hasSchool() && inMySchool();
+
+      // Staff-only school data.
+      allow read: if c in ['attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments', 'tenants',
+                           'chartOfAccounts', 'taxRates', 'fiscalPeriods', 'invoices', 'payments',
+                           'expenses', 'supplierInvoices', 'journalEntries']
+                  && isStaff() && inMySchool();
+
+      // Payroll: Owner, Admin, Headmaster see all; other staff only their own.
+      allow read: if c in ['compensationProfiles', 'salaryApprovals', 'payrollLedger']
+                  && isStaff() && inMySchool()
+                  && (role() in ['Owner', 'Admin', 'Headmaster'] || resource.data.staffId == request.auth.uid);
+      allow create, update: if c in ['compensationProfiles', 'salaryApprovals', 'payrollLedger']
+                            && isStaff() && role() in ['Owner', 'Admin']
+                            && staysInMySchool() && (resource == null || inMySchool());
+
+      // Writes for the general school collections (not users, students, payroll, audit log).
+      allow create, update: if c in ['grades', 'feeTransactions', 'classes', 'subjects', 'timetable',
+                                     'attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments',
+                                     'tenants', 'chartOfAccounts', 'taxRates', 'fiscalPeriods', 'invoices',
+                                     'payments', 'expenses', 'supplierInvoices', 'journalEntries']
+                            && isStaff() && staysInMySchool() && (resource == null || inMySchool()) && canWrite(c);
+      allow delete: if c in ['grades', 'feeTransactions', 'classes', 'subjects', 'timetable',
+                             'attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments',
+                             'tenants', 'chartOfAccounts', 'taxRates', 'fiscalPeriods', 'invoices',
+                             'payments', 'expenses', 'supplierInvoices', 'journalEntries']
+                    && isStaff() && inMySchool() && canWrite(c);
+    }
+
+    // ------------------------------------------------------- audit log: append-only
+    match /auditLogs/{id} {
+      allow read: if isStaff() && role() in ['Owner', 'Admin'] && inMySchool();
+      allow create: if isStaff() && staysInMySchool();
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------- messages
     match /messages/{messageId} {
       allow read: if isSignedIn() && (request.auth.uid == resource.data.senderId
                                       || request.auth.uid == resource.data.receiverId);
       allow create: if isSignedIn() && request.auth.uid == request.resource.data.senderId;
     }
 
-    // Announcements – school-scoped read; only Admin/Headmaster may post.
+    // ------------------------------------------------------- announcements
     match /announcements/{announcementId} {
-      allow read:  if isSignedIn() && sameSchool(resource);
-      allow create: if isSignedIn() && role() in ['Admin', 'Headmaster'];
+      allow read:  if hasSchool() && inMySchool();
+      allow create: if isStaff() && role() in ['Owner', 'Admin', 'Headmaster'] && staysInMySchool();
+    }
+
+    // Connectivity probe (OfflineBanner)
+    match /connectivity/{docId} {
+      allow read: if isSignedIn();
     }
 
     // Default deny for anything else.
