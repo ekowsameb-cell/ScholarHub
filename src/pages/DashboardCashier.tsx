@@ -301,7 +301,11 @@ export const DashboardCashier = ({ tab }: Props) => {
                 <button
                   onClick={async () => {
                     const { sendReceiptSMS, getParentPhoneForStudent } = await import('../services/smsService');
-                    const parent = getParentPhoneForStudent(selectedStudent?.parentId || '');
+                    const parent = getParentPhoneForStudent(selectedStudent?.parentId || '', selectedStudent?.parentContact || '');
+                    if (!parent.phone) {
+                      alert('No parent phone number is on file for this student. Add one in the student profile first.');
+                      return;
+                    }
                     await sendReceiptSMS({
                       studentName: selectedStudent?.fullName || 'Student',
                       parentName: parent.name,
@@ -312,7 +316,7 @@ export const DashboardCashier = ({ tab }: Props) => {
                       itemsPaidFor: lastReceipt.itemsPaidFor,
                       remainingBalance: selectedStudent?.currentBalance || 0
                     });
-                    alert(`📲 SMS Receipt dispatched to ${parent.phone}!`);
+                    alert(`📲 SMS receipt opened in your SMS app for ${parent.phone}.`);
                   }}
                   className="btn btn-secondary"
                   style={{ fontSize: '0.8rem', padding: '0.5rem 0.85rem' }}

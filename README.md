@@ -37,8 +37,13 @@ npm run lint
 ## Deploy
 Push to `main` → GitHub Actions builds and deploys to Firebase Hosting
 (`FirebaseExtended/action-hosting-deploy`, authenticated with the `FIREBASE_SERVICE_ACCOUNT` secret).
-Cloud Functions deploy separately:
+Until the `FIREBASE_SERVICE_ACCOUNT` secret is set, the deploy step is skipped with a warning
+instead of failing. Every pull request runs build, lint and a gitleaks secret scan (`.github/workflows/ci.yml`).
+
+Cloud Functions deploy separately. The AI lesson-plan generator runs server-side, so the Gemini key
+lives in Secret Manager, never in a `VITE_*` variable (those ship to every browser):
 ```bash
+firebase functions:secrets:set GEMINI_API_KEY
 firebase deploy --only functions
 ```
 
