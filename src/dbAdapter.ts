@@ -1,7 +1,8 @@
 // src/dbAdapter.ts
-import { db, auth } from './firebase';
-import { collection, setDoc, doc, onSnapshot } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
+import { db } from './firebase';
+import { collection, setDoc, doc, onSnapshot, query, where } from 'firebase/firestore';
+import type { Query } from 'firebase/firestore';
+import { DEMO_MODE } from './config';
 
 
 import {
@@ -41,11 +42,14 @@ const getOrInit = <T>(key: string, initialData: T[]): T[] => {
   return initialData;
 };
 
+/** Sample records are seeded only in demo mode; a real school starts empty. */
+const seed = <T>(data: T[]): T[] => (DEMO_MODE ? data : []);
+
 // State initializers
 export const dbInit = () => {
-  const users = getOrInit<User>('sh_users', mockUsers);
+  const users = getOrInit<User>('sh_users', seed(mockUsers));
   let usersUpdated = false;
-  mockUsers.forEach(seedUser => {
+  seed(mockUsers).forEach(seedUser => {
     if (!users.some(u => u.uid === seedUser.uid || u.role === seedUser.role)) {
       users.push(seedUser);
       usersUpdated = true;
@@ -55,32 +59,32 @@ export const dbInit = () => {
     localStorage.setItem('sh_users', JSON.stringify(users));
   }
 
-  getOrInit<Student>('sh_students', mockStudents);
-  getOrInit<Class>('sh_classes', mockClasses);
-  getOrInit<Subject>('sh_subjects', mockSubjects);
-  getOrInit<Grade>('sh_grades', mockGrades);
-  getOrInit<AttendanceRecord>('sh_attendance', mockAttendance);
-  getOrInit<FeeTransaction>('sh_feeTransactions', mockFeeTransactions);
-  getOrInit<LessonPlan>('sh_lessonPlans', mockLessonPlans);
-  getOrInit<Task>('sh_tasks', mockTasks);
-  getOrInit<ApprovalRequest>('sh_approvals', mockApprovals);
-  getOrInit<TimetableSlot>('sh_timetable', mockTimetableSlots);
-  getOrInit<ChatMessage>('sh_messages', mockMessages);
-  getOrInit<Announcement>('sh_announcements', mockAnnouncements);
-  getOrInit<StaffCompensationProfile>('sh_compensation_profiles', mockCompensationProfiles);
-  getOrInit<SalaryApprovalRequest>('sh_salary_approvals', mockSalaryApprovalRequests);
-  getOrInit<PayrollHistoricalLedgerItem>('sh_payroll_ledger', mockPayrollHistoricalLedger);
+  getOrInit<Student>('sh_students', seed(mockStudents));
+  getOrInit<Class>('sh_classes', seed(mockClasses));
+  getOrInit<Subject>('sh_subjects', seed(mockSubjects));
+  getOrInit<Grade>('sh_grades', seed(mockGrades));
+  getOrInit<AttendanceRecord>('sh_attendance', seed(mockAttendance));
+  getOrInit<FeeTransaction>('sh_feeTransactions', seed(mockFeeTransactions));
+  getOrInit<LessonPlan>('sh_lessonPlans', seed(mockLessonPlans));
+  getOrInit<Task>('sh_tasks', seed(mockTasks));
+  getOrInit<ApprovalRequest>('sh_approvals', seed(mockApprovals));
+  getOrInit<TimetableSlot>('sh_timetable', seed(mockTimetableSlots));
+  getOrInit<ChatMessage>('sh_messages', seed(mockMessages));
+  getOrInit<Announcement>('sh_announcements', seed(mockAnnouncements));
+  getOrInit<StaffCompensationProfile>('sh_compensation_profiles', seed(mockCompensationProfiles));
+  getOrInit<SalaryApprovalRequest>('sh_salary_approvals', seed(mockSalaryApprovalRequests));
+  getOrInit<PayrollHistoricalLedgerItem>('sh_payroll_ledger', seed(mockPayrollHistoricalLedger));
   // UFE Core Engine Initializers
   getOrInit<Tenant>('sh_tenant', [DEFAULT_TENANT]);
   getOrInit<COAItem>('sh_chart_of_accounts', STANDARD_GHANA_COA);
   getOrInit<UFETaxRate>('sh_tax_rates', MOCK_TAX_RATES);
   getOrInit<FiscalPeriod>('sh_fiscal_periods', MOCK_FISCAL_PERIODS);
-  getOrInit<UFEInvoice>('sh_ufe_invoices', MOCK_INVOICES);
-  getOrInit<UFEPayment>('sh_ufe_payments', MOCK_PAYMENTS);
-  getOrInit<UFEExpense>('sh_ufe_expenses', MOCK_EXPENSES);
-  getOrInit<UFESupplierBill>('sh_supplier_bills', MOCK_SUPPLIER_BILLS);
-  getOrInit<JournalEntry>('sh_journal_entries', MOCK_JOURNAL_ENTRIES);
-  getOrInit<AuditLog>('sh_ufe_audit_logs', MOCK_AUDIT_LOGS);
+  getOrInit<UFEInvoice>('sh_ufe_invoices', seed(MOCK_INVOICES));
+  getOrInit<UFEPayment>('sh_ufe_payments', seed(MOCK_PAYMENTS));
+  getOrInit<UFEExpense>('sh_ufe_expenses', seed(MOCK_EXPENSES));
+  getOrInit<UFESupplierBill>('sh_supplier_bills', seed(MOCK_SUPPLIER_BILLS));
+  getOrInit<JournalEntry>('sh_journal_entries', seed(MOCK_JOURNAL_ENTRIES));
+  getOrInit<AuditLog>('sh_ufe_audit_logs', seed(MOCK_AUDIT_LOGS));
 };
 
 // Initialize DB immediately
@@ -137,19 +141,31 @@ const getDocId = (item: Record<string, unknown>): string | null => {
 };
 
 
+// -----------------------------------------------------------------------
+// Cloud sync context: set by AuthContext after a real (non-demo) sign-in.
+// -----------------------------------------------------------------------
+interface SyncContext { uid: string; role: User['role']; schoolId: string }
+let syncContext: SyncContext | null = null;
+
 /**
- * Push a full list to the matching Firestore collection.
- * Fire-and-forget — never throws so it never blocks the UI.
+ * Push only the items that changed since the last save to Firestore, stamped with the signed-in
+ * user's schoolId (the security rules require it). Fire-and-forget: never blocks the UI.
  */
-const syncCollection = async (key: string, list: unknown[]): Promise<void> => {
+const syncCollection = async (key: string, list: unknown[], previous: unknown[]): Promise<void> => {
   const collName = COLLECTION_MAP[key];
-  if (!collName) return; // unknown key — skip
+  if (!collName || !syncContext) return; // demo mode or not signed in: local only
+  const { schoolId } = syncContext;
+  const before = new Map<string, string>();
+  (previous as Record<string, unknown>[]).forEach(item => {
+    const id = getDocId(item);
+    if (id) before.set(id, JSON.stringify(item));
+  });
   try {
     await Promise.all(
       (list as Record<string, unknown>[]).map(item => {
         const id = getDocId(item);
-        if (!id) return Promise.resolve();
-        return setDoc(doc(db, collName, id), item);
+        if (!id || before.get(id) === JSON.stringify(item)) return Promise.resolve();
+        return setDoc(doc(db, collName, id), { ...item, schoolId });
       })
     );
   } catch (err) {
@@ -173,42 +189,101 @@ const getList = <T>(key: string, fallback: T[] = []): T[] => {
  * The Firestore push is fire-and-forget so it never blocks the UI.
  */
 const saveList = <T>(key: string, list: T[]) => {
+  const previous = getList<unknown>(key);
   localStorage.setItem(key, JSON.stringify(list));
-  // Non-blocking push to Firestore
-  syncCollection(key, list as unknown[]).catch(() => { /* already logged */ });
+  // Non-blocking push of the changed items to Firestore
+  syncCollection(key, list as unknown[], previous).catch(() => { /* already logged */ });
 };
 
 // -----------------------------------------------------------------------
-// Real-time pull sync: Firestore → localStorage
-// Attaches onSnapshot listeners once the user is authenticated.
+// Real-time pull sync: Firestore → localStorage (production mode only).
+// Every query is scoped to the signed-in user's school so it matches firestore.rules.
+// Parents only receive their own children's records.
 // -----------------------------------------------------------------------
-const dbSync = () => {
-  let snapshotUnsubscribers: (() => void)[] = [];
+let snapshotUnsubscribers: (() => void)[] = [];
 
-  onAuthStateChanged(auth, (user: unknown) => {
-    // Unsubscribe any existing snapshot listeners before re-attaching
-    snapshotUnsubscribers.forEach(unsub => unsub());
-    snapshotUnsubscribers = [];
+/** Collections a parent may read school-wide (no personal data). */
+const PARENT_SCHOOL_WIDE = new Set(['classes', 'subjects', 'timetable']);
+/** Collections a parent may read for their own children, keyed by studentId. */
+const PARENT_PER_CHILD = new Set(['grades', 'feeTransactions']);
+/** Payroll collections: only Owner, Admin and Headmaster read them school-wide. */
+const PAYROLL = new Set(['compensationProfiles', 'salaryApprovals', 'payrollLedger']);
 
-    if (!user) return;
+/** Reference data (chart of accounts, tax rates…) keeps its local defaults until the school saves its own. */
+const REFERENCE_KEYS = new Set(['sh_tenant', 'sh_chart_of_accounts', 'sh_tax_rates', 'sh_fiscal_periods']);
 
+const listen = (localKey: string, q: Query) => {
+  const unsub = onSnapshot(q, snapshot => {
+    if (snapshot.empty && REFERENCE_KEYS.has(localKey)) return;
+    const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    localStorage.setItem(localKey, JSON.stringify(data));
+    window.dispatchEvent(new Event('sh_data_updated'));
+  }, err => console.error('onSnapshot error for', localKey, err));
+  snapshotUnsubscribers.push(unsub);
+};
+
+const stopCloudSync = () => {
+  snapshotUnsubscribers.forEach(unsub => unsub());
+  snapshotUnsubscribers = [];
+};
+
+/** Start (or restart) cloud sync for a signed-in user. Pass null on sign-out. */
+export const dbSetSyncContext = (ctx: SyncContext | null) => {
+  stopCloudSync();
+  syncContext = ctx;
+  if (!ctx || DEMO_MODE) return;
+  const { uid, role, schoolId } = ctx;
+
+  if (role === 'Parent') {
+    listen('sh_users', query(collection(db, 'users'), where('uid', '==', uid)));
     Object.entries(COLLECTION_MAP).forEach(([localKey, collName]) => {
-      const unsub = onSnapshot(collection(db, collName), snapshot => {
-        if (snapshot.empty) return;
-        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        // Only overwrite if Firestore has more or equal data to avoid wiping local-only data
-        const local = getList(localKey);
-        if (data.length >= local.length) {
-          localStorage.setItem(localKey, JSON.stringify(data));
-        }
-      }, err => console.error('onSnapshot error for', collName, err));
-      snapshotUnsubscribers.push(unsub);
+      if (PARENT_SCHOOL_WIDE.has(collName)) {
+        listen(localKey, query(collection(db, collName), where('schoolId', '==', schoolId)));
+      }
     });
+    // Children first, then their per-child records.
+    const unsub = onSnapshot(
+      query(collection(db, 'students'), where('schoolId', '==', schoolId), where('parentId', '==', uid)),
+      snapshot => {
+        const kids = snapshot.docs.map(d => ({ id: d.id, ...d.data() }) as unknown as Student);
+        localStorage.setItem('sh_students', JSON.stringify(kids));
+        window.dispatchEvent(new Event('sh_data_updated'));
+        const ids = kids.map(k => k.studentId).slice(0, 30); // Firestore 'in' limit
+        Object.entries(COLLECTION_MAP).forEach(([localKey, collName]) => {
+          if (!PARENT_PER_CHILD.has(collName)) return;
+          if (ids.length === 0) { localStorage.setItem(localKey, '[]'); return; }
+          listen(localKey, query(collection(db, collName), where('schoolId', '==', schoolId), where('studentId', 'in', ids)));
+        });
+      },
+      err => console.error('onSnapshot error for students', err)
+    );
+    snapshotUnsubscribers.push(unsub);
+    return;
+  }
+
+  const managesPayroll = role === 'Owner' || role === 'Admin' || role === 'Headmaster';
+  Object.entries(COLLECTION_MAP).forEach(([localKey, collName]) => {
+    const inSchool = query(collection(db, collName), where('schoolId', '==', schoolId));
+    if (PAYROLL.has(collName) && !managesPayroll) {
+      // Other staff see only their own payslips and pay records.
+      listen(localKey, query(inSchool, where('staffId', '==', uid)));
+    } else if (collName === 'auditLogs' && !(role === 'Owner' || role === 'Admin')) {
+      return; // audit log is write-only for everyone else
+    } else {
+      listen(localKey, inSchool);
+    }
   });
 };
-dbSync();
 
-
+/** Remove this school's cached records from the browser (shared computers). */
+export const dbClearLocalData = () => {
+  stopCloudSync();
+  syncContext = null;
+  Object.keys(localStorage)
+    .filter(k => k.startsWith('sh_'))
+    .forEach(k => localStorage.removeItem(k));
+  dbInit();
+};
 
 
 
@@ -236,11 +311,7 @@ export const dbUpdateUserProfilePic = async (uid: string, dataUrl: string): Prom
   const index = users.findIndex(u => u.uid === uid);
   if (index !== -1) {
     users[index] = { ...users[index], avatar: dataUrl };
-    saveList('sh_users', users);
-    // Sync each user to Firestore
-    users.forEach(u => {
-      setDoc(doc(db, 'users', u.uid), u);
-    });
+    saveList('sh_users', users); // pushes only the changed profile
   }
 
   // Try uploading to Firebase Storage
@@ -434,7 +505,7 @@ export const dbRecordPayment = (studentId: string, amount: number, paymentMethod
     paymentMethod,
     itemsPaidFor,
     timestamp: new Date().toISOString(),
-    receiptNumber: `SH-REC-2026-${Math.floor(1000 + Math.random() * 9000)}`
+    receiptNumber: `SH-REC-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase()}`
   };
   
   transactions.unshift(newTx); // Newest first

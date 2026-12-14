@@ -83,3 +83,63 @@ The lesson plan MUST include:
     return { content: text.replace(/```html|```/gi, '').trim() };
   }
 );
+
+const ALL_ROLES = ['Owner', 'Admin', 'Headmaster', 'HOD', 'Teacher', 'Cashier', 'Parent'];
+
+/**
+ * Keeps Firebase Auth in step with the school's `users/{uid}` profiles.
+ *
+ * Who may write a profile is enforced by firestore.rules (Owner/Admin of the same school; only an
+ * Owner may make another Owner). When a profile is active and has an email, this creates or updates
+ * the sign-in account with the same uid and sets the `role` + `schoolId` claims the rules and the
+ * app rely on. Deactivating or deleting a profile switches the account off. New staff then use
+ * "Set or reset password" on the sign-in screen to choose a password.
+ */
+exports.syncUserAccount = functions.firestore
+  .document('users/{uid}')
+  .onWrite(async (change, context) => {
+    const uid = context.params.uid;
+    const after = change.after.exists ? change.after.data() : null;
+    const authApi = admin.auth();
+
+    let existing = null;
+    try {
+      existing = await authApi.getUser(uid);
+    } catch (err) {
+      if (err.code !== 'auth/user-not-found') throw err;
+    }
+
+    if (!after) {
+      if (existing) await authApi.updateUser(uid, { disabled: true });
+      return;
+    }
+
+    const { email, role, schoolId, isActive, fullName } = after;
+    if (!schoolId || !ALL_ROLES.includes(role)) {
+      console.warn(`users/${uid}: missing schoolId or unknown role; no account change.`);
+      return;
+    }
+    // Never move an existing account to another school from a profile write.
+    const currentSchool = existing?.customClaims?.schoolId;
+    if (currentSchool && currentSchool !== schoolId) {
+      console.error(`users/${uid}: schoolId ${schoolId} does not match the account's ${currentSchool}; refused.`);
+      return;
+    }
+
+    if (!existing) {
+      if (!isActive || !email) return; // pending approval, or nothing to sign in with yet
+      await authApi.createUser({ uid, email, displayName: fullName || undefined, disabled: false });
+    } else {
+      const update = { disabled: !isActive };
+      if (email && email !== existing.email) update.email = email;
+      if (fullName && fullName !== existing.displayName) update.displayName = fullName;
+      await authApi.updateUser(uid, update);
+    }
+
+    const claims = existing?.customClaims || {};
+    if (claims.role !== role || claims.schoolId !== schoolId) {
+      await authApi.setCustomUserClaims(uid, { ...claims, role, schoolId });
+      // Make open sessions pick up the new role on their next token refresh.
+      await authApi.revokeRefreshTokens(uid);
+    }
+  });

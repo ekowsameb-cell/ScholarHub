@@ -15,9 +15,14 @@ import { AdminPanel } from './pages/AdminPanel';
 import { UniversalFinanceEngine } from './components/UniversalFinanceEngine';
 import { Sparkles, Key, LogIn } from 'lucide-react';
 import OfflineBanner from './components/OfflineBanner';
+import { DEMO_MODE } from './config';
 
 const AppContent: React.FC = () => {
-  const { currentUser, login, users } = useAuth();
+  const { currentUser, login, users, signInWithEmail, resetPassword, authLoading, authError } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  const [loginMsg, setLoginMsg] = useState<string | null>(null);
   const [currentTab, setCurrentTab] = useState('overview');
   const [selectedLoginUid, setSelectedLoginUid] = useState('');
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -50,12 +55,41 @@ const AppContent: React.FC = () => {
     }
   }, [currentUser?.role]);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedLoginUid) {
-      login(selectedLoginUid);
+    if (DEMO_MODE) {
+      if (selectedLoginUid) login(selectedLoginUid);
+      return;
+    }
+    setLoginMsg(null);
+    setSigningIn(true);
+    try {
+      await signInWithEmail(email, password);
+    } catch (err) {
+      setLoginMsg((err as Error).message);
+    } finally {
+      setSigningIn(false);
     }
   };
+
+  const handleResetPassword = async () => {
+    if (!email.trim()) {
+      setLoginMsg('Enter your email first, then press "Set or reset password".');
+      return;
+    }
+    try {
+      await resetPassword(email);
+    } catch { /* same message either way, so we don't reveal which emails exist */ }
+    setLoginMsg(`If ${email.trim()} has a ScholarHub account, a link to set your password is on its way.`);
+  };
+
+  if (authLoading) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <p className="text-muted">Signing you in…</p>
+      </div>
+    );
+  }
 
   // Render Login UI if not authenticated
   if (!currentUser) {
@@ -92,33 +126,55 @@ const AppContent: React.FC = () => {
             <p className="text-muted" style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>West African School Management System</p>
           </div>
 
+          {DEMO_MODE ? (
           <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div>
-              <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.5rem' }}>
-                Select Role Account to Sign In:
-              </label>
-              <select
-                className="input-field"
-                value={selectedLoginUid}
-                onChange={e => setSelectedLoginUid(e.target.value)}
-                style={{ background: 'var(--bg-primary)' }}
-                required
-              >
-                <option value="">Choose Profile...</option>
-                {users.map(u => (
-                  <option key={u.uid} value={u.uid}>{u.fullName} — [{u.role}]</option>
-                ))}
-              </select>
-            </div>
-
-            <button type="submit" className="btn btn-primary" style={{ width: '100%', display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
-              <LogIn size={18} /> Sign In
-            </button>
-          </form>
+              <div>
+                <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.5rem' }}>
+                  Select Role Account to Sign In:
+                </label>
+                <select
+                  className="input-field"
+                  value={selectedLoginUid}
+                  onChange={e => setSelectedLoginUid(e.target.value)}
+                  style={{ background: 'var(--bg-primary)' }}
+                  required
+                >
+                  <option value="">Choose Profile...</option>
+                  {users.map(u => (
+                    <option key={u.uid} value={u.uid}>{u.fullName} — [{u.role}]</option>
+                  ))}
+                </select>
+              </div>
+  
+              <button type="submit" className="btn btn-primary" style={{ width: '100%', display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
+                <LogIn size={18} /> Sign In
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              <div>
+                <label htmlFor="login-email" style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.5rem' }}>Email</label>
+                <input id="login-email" className="input-field" type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} />
+              </div>
+              <div>
+                <label htmlFor="login-password" style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.5rem' }}>Password</label>
+                <input id="login-password" className="input-field" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
+              </div>
+              {(loginMsg || authError) && (
+                <p role="alert" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{loginMsg || authError}</p>
+              )}
+              <button type="submit" disabled={signingIn} className="btn btn-primary" style={{ width: '100%', display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
+                <LogIn size={18} /> {signingIn ? 'Signing in…' : 'Sign In'}
+              </button>
+              <button type="button" onClick={handleResetPassword} className="btn btn-secondary" style={{ width: '100%' }}>
+                Set or reset password
+              </button>
+            </form>
+          )}
 
           <div style={{ marginTop: '1.5rem', borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             <p style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              <Key size={14} /> Offline-First simulated credentials initialized.
+              <Key size={14} /> {DEMO_MODE ? 'Demo mode: sample school data stays in this browser.' : 'New staff: use "Set or reset password" with the email your school registered.'}
             </p>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { DEMO_MODE } from '../config';
 import {
   dbGetStudents, dbGetUsers, dbUpdateStudent, dbUpdateUser, dbGetClasses,
   dbSubmitStudentEnrollmentApproval, dbSubmitStaffRegistrationApproval, dbGetApprovals,
@@ -102,13 +103,18 @@ export const DashboardAdmin = ({ tab }: Props) => {
   const handleAddStaff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stfFullName.trim()) return;
+    if (!DEMO_MODE && !stfEmail.trim()) {
+      setNotifyMsg('Add the staff member\'s email: it is what they will sign in with.');
+      return;
+    }
 
     const newUser: User = {
-      uid: `u-${Date.now().toString().slice(-4)}`,
+      // Becomes the sign-in account id once the Owner approves (see functions/index.js).
+      uid: `u-${crypto.randomUUID()}`,
       fullName: stfFullName.trim(),
       role: stfRole,
       email: stfEmail.trim() || `${stfFullName.toLowerCase().replace(/\s+/g, '.')}@scholarhub.edu.gh`,
-      phone: stfPhone.trim() || '+233200000000',
+      phone: stfPhone.trim(),
       departmentId: stfRole === 'Teacher' || stfRole === 'HOD' ? stfDept : undefined,
       subjectId: stfRole === 'Teacher' ? stfSubjectId : undefined,
       isActive: false // Pending approval
