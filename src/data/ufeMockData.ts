@@ -251,7 +251,7 @@ export const STANDARD_GHANA_COA: COAItem[] = [
 
   // 3000 - EQUITY
   { accountId: '3100', tenantId: 'school_kingsway_001', name: "Owner's Equity / Initial Capital", type: 'Equity', subType: 'Equity', isSystemAccount: true, openingBalance: 200000, currentBalance: 200000, createdAt: '2026-01-01' },
-  { accountId: '3200', tenantId: 'school_kingsway_001', name: 'Retained Earnings', type: 'Equity', subType: 'Equity', isSystemAccount: true, openingBalance: 118000, currentBalance: 118000, createdAt: '2026-01-01' },
+  { accountId: '3200', tenantId: 'school_kingsway_001', name: 'Retained Earnings', type: 'Equity', subType: 'Equity', isSystemAccount: true, openingBalance: 108040, currentBalance: 118000, createdAt: '2026-01-01' },
 
   // 4000 - REVENUE
   { accountId: '4100', tenantId: 'school_kingsway_001', name: 'Tuition & Academic Fee Revenue', type: 'Revenue', subType: 'Operating Revenue', isSystemAccount: true, openingBalance: 0, currentBalance: 185000, createdAt: '2026-01-01' },

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { DEMO_MODE } from '../config';
 import {
-  dbGetStudents, dbGetUsers, dbUpdateStudent, dbUpdateUser, dbGetClasses,
+  dbGetStudents, dbGetUsers, dbSetStudentFeeBalance, dbUpdateUser, dbGetClasses,
   dbSubmitStudentEnrollmentApproval, dbSubmitStaffRegistrationApproval, dbGetApprovals,
   dbGetSubjects, dbGetTimetableSlots, dbGenerateTimetable,
   dbGetCompensationProfiles, dbGetSalaryApprovalRequests
@@ -140,7 +140,13 @@ export const DashboardAdmin = ({ tab }: Props) => {
   const handleSaveStudentEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
-    dbUpdateStudent(editingStudent);
+    try {
+      // A balance change is a billing change: it goes to the books too.
+      dbSetStudentFeeBalance(editingStudent, editingStudent.currentBalance, 'balance edited by Admin', currentUser?.fullName || 'Admin');
+    } catch (err) {
+      setNotifyMsg(`⚠️ ${(err as Error).message}`);
+      return;
+    }
     setEditingStudent(null);
     setNotifyMsg(`✓ Updated student details for "${editingStudent.fullName}".`);
     reload();

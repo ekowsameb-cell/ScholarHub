@@ -4,7 +4,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import {
   initializeTestEnvironment, assertSucceeds, assertFails,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs } from 'firebase/firestore';
 
 let env;
 const A = 'school-a';
@@ -99,4 +99,15 @@ test('users can edit their own profile but not their role', async () => {
   const db = as('t1', 'Teacher');
   await assertSucceeds(updateDoc(doc(db, 'users/t1'), { fullName: 'Kofi Mensah' }));
   await assertFails(updateDoc(doc(db, 'users/t1'), { role: 'Owner' }));
+});
+
+test('the journal is append-only', async () => {
+  const db = as('c1', 'Cashier');
+  const entry = { entryId: 'je1', schoolId: A, lines: [], totalDebit: 100, isReversed: false, reversalEntryId: null };
+  await assertSucceeds(setDoc(doc(db, 'journalEntries/je1'), entry));
+  await assertSucceeds(updateDoc(doc(db, 'journalEntries/je1'), { isReversed: true, reversalEntryId: 'je2' }));
+  await assertFails(updateDoc(doc(db, 'journalEntries/je1'), { totalDebit: 1 }));
+  await assertFails(deleteDoc(doc(db, 'journalEntries/je1')));
+  await assertFails(deleteDoc(doc(db, 'feeTransactions/x')));
+  await assertFails(setDoc(doc(as('t1', 'Teacher'), 'journalEntries/je3'), { ...entry, entryId: 'je3' }));
 });
