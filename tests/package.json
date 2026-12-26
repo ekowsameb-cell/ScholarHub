@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "cd .. && tests/node_modules/.bin/firebase emulators:exec --only firestore --project demo-scholarhub \"node --test tests/firestore.rules.test.mjs\""
+    "test": "cd .. && tests/node_modules/.bin/firebase emulators:exec --only firestore,storage --project demo-scholarhub \"node --test tests/firestore.rules.test.mjs tests/storage.rules.test.mjs\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.0",
