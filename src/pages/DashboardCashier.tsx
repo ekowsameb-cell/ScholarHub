@@ -39,11 +39,10 @@ export const DashboardCashier = ({ tab }: Props) => {
       const tx = dbRecordPayment(selectedStudent.studentId, parseFloat(amount), method, items);
       setLastReceipt(tx);
       reload();
-      // Update selected student balance
-      setSelectedStudent(prev => prev ? { ...prev, currentBalance: Math.max(0, prev.currentBalance - parseFloat(amount)) } : null);
+      setSelectedStudent(dbGetStudents().find(s => s.studentId === selectedStudent.studentId) || null);
       setAmount('');
     } catch (e) {
-      console.error(e);
+      alert((e as Error).message);
     }
     setProcessing(false);
   };

@@ -26,6 +26,7 @@ import {
   type FiscalPeriod, type AuditLog
 } from './data/ufeMockData';
 import { calculateGhanaPayroll } from './utils/payrollCompliance';
+import { postJournalEntry } from './utils/ufeEngine';
 
 
 // Safe localStorage initialization wrapper
@@ -75,10 +76,10 @@ export const dbInit = () => {
   getOrInit<SalaryApprovalRequest>('sh_salary_approvals', seed(mockSalaryApprovalRequests));
   getOrInit<PayrollHistoricalLedgerItem>('sh_payroll_ledger', seed(mockPayrollHistoricalLedger));
   // UFE Core Engine Initializers
-  getOrInit<Tenant>('sh_tenant', [DEFAULT_TENANT]);
-  getOrInit<COAItem>('sh_chart_of_accounts', STANDARD_GHANA_COA);
+  getOrInit<Tenant>('sh_tenant', seed([DEFAULT_TENANT]));
+  getOrInit<COAItem>('sh_chart_of_accounts', seed(STANDARD_GHANA_COA));
   getOrInit<UFETaxRate>('sh_tax_rates', MOCK_TAX_RATES);
-  getOrInit<FiscalPeriod>('sh_fiscal_periods', MOCK_FISCAL_PERIODS);
+  getOrInit<FiscalPeriod>('sh_fiscal_periods', seed(MOCK_FISCAL_PERIODS));
   getOrInit<UFEInvoice>('sh_ufe_invoices', seed(MOCK_INVOICES));
   getOrInit<UFEPayment>('sh_ufe_payments', seed(MOCK_PAYMENTS));
   getOrInit<UFEExpense>('sh_ufe_expenses', seed(MOCK_EXPENSES));
@@ -145,6 +146,8 @@ const getDocId = (item: Record<string, unknown>): string | null => {
 // Cloud sync context: set by AuthContext after a real (non-demo) sign-in.
 // -----------------------------------------------------------------------
 interface SyncContext { uid: string; role: User['role']; schoolId: string }
+/** Records whose own ids repeat between schools (account codes, months), so the doc id gets the school prefix. */
+const PER_SCHOOL_IDS = new Set(['sh_chart_of_accounts', 'sh_fiscal_periods', 'sh_tax_rates']);
 let syncContext: SyncContext | null = null;
 
 /**
@@ -165,7 +168,8 @@ const syncCollection = async (key: string, list: unknown[], previous: unknown[])
       (list as Record<string, unknown>[]).map(item => {
         const id = getDocId(item);
         if (!id || before.get(id) === JSON.stringify(item)) return Promise.resolve();
-        return setDoc(doc(db, collName, id), { ...item, schoolId });
+        const docId = PER_SCHOOL_IDS.has(key) ? `${schoolId}__${id}` : id;
+        return setDoc(doc(db, collName, docId), { ...item, schoolId });
       })
     );
   } catch (err) {
@@ -489,31 +493,99 @@ export const dbSaveAttendance = (date: string, classId: string, records: { [stud
 
 // TRANSACTIONS & PAYMENTS
 export const dbGetTransactions = (): FeeTransaction[] => getList<FeeTransaction>('sh_feeTransactions');
-export const dbRecordPayment = (studentId: string, amount: number, paymentMethod: 'Cash' | 'MoMo', itemsPaidFor: string) => {
+/** Fee money comes into this account, by payment method. */
+const FEE_PAYMENT_ACCOUNT: Record<FeeTransaction['paymentMethod'], string> = { Cash: '1100', MoMo: '1120' };
+
+/**
+ * Record a fee payment taken by the cashier.
+ * Lowers the student's balance, issues a receipt, and posts it to the school's books
+ * (debit Cash or MoMo, credit Accounts Receivable), so the finance reports include it.
+ * A payment larger than the balance owed is refused, so no money goes unrecorded.
+ */
+export const dbRecordPayment = (
+  studentId: string,
+  amount: number,
+  paymentMethod: 'Cash' | 'MoMo',
+  itemsPaidFor: string,
+  recordedBy = 'Cashier'
+) => {
   const student = dbGetStudent(studentId);
   if (!student) throw new Error('Student not found');
-  
-  // Deduct from outstanding balance
-  student.currentBalance = Math.max(0, student.currentBalance - amount);
+
+  const paid = Math.round(Number(amount) * 100) / 100;
+  if (!Number.isFinite(paid) || paid <= 0) throw new Error('Enter an amount greater than zero.');
+  const owed = Math.round(student.currentBalance * 100) / 100;
+  if (paid > owed + 0.001) {
+    throw new Error(
+      `GHS ${paid.toFixed(2)} is more than the GHS ${owed.toFixed(2)} owed. ` +
+      'Record the amount owed, or add next term\'s fees to the student first.'
+    );
+  }
+
+  const transactionId = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const receiptNumber = `SH-REC-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  const today = new Date().toISOString().slice(0, 10);
+
+  // Books first: if the month is closed this throws and nothing else changes.
+  postJournalEntry({
+    tenantId: dbGetCurrentTenantId(),
+    date: today,
+    reference: receiptNumber,
+    description: `Fee payment from ${student.fullName} (${itemsPaidFor}) via ${paymentMethod}`,
+    sourceModule: 'fee_collection',
+    sourceId: transactionId,
+    lines: [
+      { accountId: FEE_PAYMENT_ACCOUNT[paymentMethod], accountName: paymentMethod === 'Cash' ? 'Cash on Hand' : 'MoMo Wallet', type: 'debit', amount: paid },
+      { accountId: '1200', accountName: 'Accounts Receivable', type: 'credit', amount: paid },
+    ],
+    createdBy: recordedBy,
+  });
+
+  student.currentBalance = Math.round((owed - paid) * 100) / 100;
   dbUpdateStudent(student);
-  
+
   const transactions = dbGetTransactions();
   const newTx: FeeTransaction = {
-    transactionId: `t-${Date.now()}`,
+    transactionId,
     studentId,
-    amountPaid: amount,
+    amountPaid: paid,
     paymentMethod,
     itemsPaidFor,
     timestamp: new Date().toISOString(),
-    receiptNumber: `SH-REC-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase()}`
+    receiptNumber,
   };
-  
   transactions.unshift(newTx); // Newest first
   saveList('sh_feeTransactions', transactions);
-
-  // Trigger simulated WhatsApp notification on local console
-  console.log(`[WHATSAPP SMS] Receipt sent to Parent for ${student.fullName}. Amount: GHS ${amount}. New Balance: GHS ${student.currentBalance}`);
   return newTx;
+};
+
+/**
+ * Change what a student owes (new fees billed, a discount or a correction) and post the change to
+ * the books: more owed = debit Accounts Receivable, credit fee revenue; less owed = the reverse.
+ */
+export const dbSetStudentFeeBalance = (student: Student, newBalance: number, reason: string, by = 'Admin') => {
+  const existing = dbGetStudent(student.studentId);
+  const before = Math.round((existing?.currentBalance || 0) * 100) / 100;
+  const after = Math.round(Number(newBalance) * 100) / 100;
+  if (!Number.isFinite(after) || after < 0) throw new Error('The balance owed cannot be negative.');
+  const delta = Math.round((after - before) * 100) / 100;
+  if (Math.abs(delta) >= 0.01) {
+    const billed = delta > 0;
+    postJournalEntry({
+      tenantId: dbGetCurrentTenantId(),
+      date: new Date().toISOString().slice(0, 10),
+      reference: `FEE-${student.studentId}-${Date.now().toString(36).toUpperCase()}`,
+      description: `${billed ? 'Fees billed to' : 'Fee reduction for'} ${student.fullName}: ${reason}`,
+      sourceModule: 'fee_collection',
+      sourceId: student.studentId,
+      lines: [
+        { accountId: billed ? '1200' : '4100', accountName: billed ? 'Accounts Receivable' : 'Tuition & Academic Fee Revenue', type: 'debit', amount: Math.abs(delta) },
+        { accountId: billed ? '4100' : '1200', accountName: billed ? 'Tuition & Academic Fee Revenue' : 'Accounts Receivable', type: 'credit', amount: Math.abs(delta) },
+      ],
+      createdBy: by,
+    });
+  }
+  dbUpdateStudent({ ...student, currentBalance: after });
 };
 
 // LESSON PLANS
@@ -653,7 +725,12 @@ export const dbApproveRequest = (approvalId: string) => {
     });
     saveList('sh_grades', allGrades);
   } else if (app.type === 'Student_Enrollment') {
-    dbUpdateStudent(app.dataSnapshot);
+    // Enrol with nothing owed, then bill the opening balance so it reaches the books.
+    const enrolled = app.dataSnapshot as Student;
+    dbUpdateStudent({ ...enrolled, currentBalance: 0 });
+    if (enrolled.currentBalance > 0) {
+      dbSetStudentFeeBalance({ ...enrolled, currentBalance: 0 }, enrolled.currentBalance, 'opening balance at enrolment', 'Headmaster');
+    }
   } else if (app.type === 'Staff_Registration') {
     dbUpdateUser({ ...app.dataSnapshot, isActive: true });
   }
@@ -988,31 +1065,66 @@ export const dbRunMonthlyPayrollEngine = (
 // UFE (UNIVERSAL FINANCE ENGINE) DATABASE ACCESSORS
 // -----------------------------------------------------------------------
 
-export const dbGetTenant = (tenantId: string = 'school_kingsway_001'): Tenant => {
-  const tenants = getList<Tenant>('sh_tenant', [DEFAULT_TENANT]);
-  return tenants.find(t => t.tenantId === tenantId) || DEFAULT_TENANT;
+/** The school whose books are open: the signed-in school, or the sample school in demo mode. */
+export function dbGetCurrentTenantId(): string {
+  if (syncContext) return syncContext.schoolId;
+  return DEMO_MODE ? DEFAULT_TENANT.tenantId : 'local_school';
+}
+
+export const dbGetTenant = (tenantId: string = dbGetCurrentTenantId()): Tenant => {
+  const tenants = getList<Tenant>('sh_tenant', seed([DEFAULT_TENANT]));
+  return tenants.find(t => t.tenantId === tenantId)
+    || (DEMO_MODE ? DEFAULT_TENANT : { ...DEFAULT_TENANT, tenantId, name: 'My School', createdAt: new Date().toISOString() });
 };
 
-export const dbGetCOA = (tenantId: string = 'school_kingsway_001'): COAItem[] => {
-  const list = getList<COAItem>('sh_chart_of_accounts', STANDARD_GHANA_COA);
-  return list.filter(item => item.tenantId === tenantId);
+/** The school's accounts, or the standard Ghana chart with zero balances for a new school. */
+const getStoredCOA = (tenantId: string): COAItem[] => {
+  const list = getList<COAItem>('sh_chart_of_accounts', seed(STANDARD_GHANA_COA)).filter(i => i.tenantId === tenantId);
+  if (list.length > 0) return list;
+  const template = STANDARD_GHANA_COA.filter(i => i.tenantId === DEFAULT_TENANT.tenantId);
+  return template.map(a => ({ ...a, tenantId, openingBalance: 0, currentBalance: 0, createdAt: new Date().toISOString() }));
 };
 
+/**
+ * Chart of accounts with balances worked out from the journal (opening balance + every posted line,
+ * reversals included). The journal is the single source of truth, so two devices posting at the
+ * same time can never overwrite each other's totals.
+ */
+export const dbGetCOA = (tenantId: string = dbGetCurrentTenantId()): COAItem[] => {
+  const accounts = getStoredCOA(tenantId);
+  const deltas: Record<string, number> = {};
+  const types = Object.fromEntries(accounts.map(a => [a.accountId, a.type]));
+  getList<JournalEntry>('sh_journal_entries', seed(MOCK_JOURNAL_ENTRIES))
+    .filter(e => e.tenantId === tenantId)
+    .forEach(e => e.lines.forEach(l => {
+      const t = types[l.accountId];
+      if (!t) return;
+      const debitNormal = t === 'Asset' || t === 'Expense';
+      const signed = (l.type === 'debit') === debitNormal ? l.amount : -l.amount;
+      deltas[l.accountId] = (deltas[l.accountId] || 0) + signed;
+    }));
+  return accounts.map(a => ({
+    ...a,
+    currentBalance: Number(((a.openingBalance || 0) + (deltas[a.accountId] || 0)).toFixed(2)),
+  }));
+};
+
+/** Save account names/opening balances. Running balances are never stored (see dbGetCOA). */
 export const dbSaveCOA = (tenantId: string, updatedCOA: COAItem[]): void => {
-  const allCOA = getList<COAItem>('sh_chart_of_accounts', STANDARD_GHANA_COA);
+  const allCOA = getList<COAItem>('sh_chart_of_accounts', seed(STANDARD_GHANA_COA));
   const otherTenants = allCOA.filter(i => i.tenantId !== tenantId);
-  const newFullList = [...otherTenants, ...updatedCOA];
+  const newFullList = [...otherTenants, ...updatedCOA.map(a => ({ ...a, currentBalance: a.openingBalance || 0 }))];
   saveList('sh_chart_of_accounts', newFullList);
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetJournalEntries = (tenantId: string = 'school_kingsway_001'): JournalEntry[] => {
-  const list = getList<JournalEntry>('sh_journal_entries', MOCK_JOURNAL_ENTRIES);
+export const dbGetJournalEntries = (tenantId: string = dbGetCurrentTenantId()): JournalEntry[] => {
+  const list = getList<JournalEntry>('sh_journal_entries', seed(MOCK_JOURNAL_ENTRIES));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
 
 export const dbSaveJournalEntry = (entry: JournalEntry): void => {
-  const list = getList<JournalEntry>('sh_journal_entries', MOCK_JOURNAL_ENTRIES);
+  const list = getList<JournalEntry>('sh_journal_entries', seed(MOCK_JOURNAL_ENTRIES));
   const idx = list.findIndex(e => e.entryId === entry.entryId);
   if (idx !== -1) {
     list[idx] = entry;
@@ -1023,13 +1135,13 @@ export const dbSaveJournalEntry = (entry: JournalEntry): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetInvoices = (tenantId: string = 'school_kingsway_001'): UFEInvoice[] => {
-  const list = getList<UFEInvoice>('sh_ufe_invoices', MOCK_INVOICES);
+export const dbGetInvoices = (tenantId: string = dbGetCurrentTenantId()): UFEInvoice[] => {
+  const list = getList<UFEInvoice>('sh_ufe_invoices', seed(MOCK_INVOICES));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
 
 export const dbSaveInvoice = (invoice: UFEInvoice): void => {
-  const list = getList<UFEInvoice>('sh_ufe_invoices', MOCK_INVOICES);
+  const list = getList<UFEInvoice>('sh_ufe_invoices', seed(MOCK_INVOICES));
   const idx = list.findIndex(i => i.invoiceId === invoice.invoiceId);
   if (idx !== -1) {
     list[idx] = invoice;
@@ -1040,13 +1152,13 @@ export const dbSaveInvoice = (invoice: UFEInvoice): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetPayments = (tenantId: string = 'school_kingsway_001'): UFEPayment[] => {
-  const list = getList<UFEPayment>('sh_ufe_payments', MOCK_PAYMENTS);
+export const dbGetPayments = (tenantId: string = dbGetCurrentTenantId()): UFEPayment[] => {
+  const list = getList<UFEPayment>('sh_ufe_payments', seed(MOCK_PAYMENTS));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
 
 export const dbSavePayment = (payment: UFEPayment): void => {
-  const list = getList<UFEPayment>('sh_ufe_payments', MOCK_PAYMENTS);
+  const list = getList<UFEPayment>('sh_ufe_payments', seed(MOCK_PAYMENTS));
   const idx = list.findIndex(p => p.paymentId === payment.paymentId);
   if (idx !== -1) {
     list[idx] = payment;
@@ -1057,13 +1169,13 @@ export const dbSavePayment = (payment: UFEPayment): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetExpenses = (tenantId: string = 'school_kingsway_001'): UFEExpense[] => {
-  const list = getList<UFEExpense>('sh_ufe_expenses', MOCK_EXPENSES);
+export const dbGetExpenses = (tenantId: string = dbGetCurrentTenantId()): UFEExpense[] => {
+  const list = getList<UFEExpense>('sh_ufe_expenses', seed(MOCK_EXPENSES));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
 
 export const dbSaveExpense = (expense: UFEExpense): void => {
-  const list = getList<UFEExpense>('sh_ufe_expenses', MOCK_EXPENSES);
+  const list = getList<UFEExpense>('sh_ufe_expenses', seed(MOCK_EXPENSES));
   const idx = list.findIndex(e => e.expenseId === expense.expenseId);
   if (idx !== -1) {
     list[idx] = expense;
@@ -1074,13 +1186,13 @@ export const dbSaveExpense = (expense: UFEExpense): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetSupplierBills = (tenantId: string = 'school_kingsway_001'): UFESupplierBill[] => {
-  const list = getList<UFESupplierBill>('sh_supplier_bills', MOCK_SUPPLIER_BILLS);
+export const dbGetSupplierBills = (tenantId: string = dbGetCurrentTenantId()): UFESupplierBill[] => {
+  const list = getList<UFESupplierBill>('sh_supplier_bills', seed(MOCK_SUPPLIER_BILLS));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
 
 export const dbSaveSupplierBill = (bill: UFESupplierBill): void => {
-  const list = getList<UFESupplierBill>('sh_supplier_bills', MOCK_SUPPLIER_BILLS);
+  const list = getList<UFESupplierBill>('sh_supplier_bills', seed(MOCK_SUPPLIER_BILLS));
   const idx = list.findIndex(b => b.billId === bill.billId);
   if (idx !== -1) {
     list[idx] = bill;
@@ -1091,13 +1203,13 @@ export const dbSaveSupplierBill = (bill: UFESupplierBill): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetFiscalPeriods = (tenantId: string = 'school_kingsway_001'): FiscalPeriod[] => {
-  const list = getList<FiscalPeriod>('sh_fiscal_periods', MOCK_FISCAL_PERIODS);
+export const dbGetFiscalPeriods = (tenantId: string = dbGetCurrentTenantId()): FiscalPeriod[] => {
+  const list = getList<FiscalPeriod>('sh_fiscal_periods', seed(MOCK_FISCAL_PERIODS));
   return list.filter(item => item.tenantId === tenantId);
 };
 
 export const dbSaveFiscalPeriod = (period: FiscalPeriod): void => {
-  const list = getList<FiscalPeriod>('sh_fiscal_periods', MOCK_FISCAL_PERIODS);
+  const list = getList<FiscalPeriod>('sh_fiscal_periods', seed(MOCK_FISCAL_PERIODS));
   const idx = list.findIndex(p => p.periodId === period.periodId);
   if (idx !== -1) {
     list[idx] = period;
@@ -1108,18 +1220,18 @@ export const dbSaveFiscalPeriod = (period: FiscalPeriod): void => {
   window.dispatchEvent(new Event('sh_data_updated'));
 };
 
-export const dbGetTaxRates = (tenantId: string = 'school_kingsway_001'): UFETaxRate[] => {
+export const dbGetTaxRates = (tenantId: string = dbGetCurrentTenantId()): UFETaxRate[] => {
   const list = getList<UFETaxRate>('sh_tax_rates', MOCK_TAX_RATES);
   return list.filter(item => item.tenantId === tenantId);
 };
 
-export const dbGetAuditLogs = (tenantId: string = 'school_kingsway_001'): AuditLog[] => {
-  const list = getList<AuditLog>('sh_ufe_audit_logs', MOCK_AUDIT_LOGS);
+export const dbGetAuditLogs = (tenantId: string = dbGetCurrentTenantId()): AuditLog[] => {
+  const list = getList<AuditLog>('sh_ufe_audit_logs', seed(MOCK_AUDIT_LOGS));
   return list.filter(item => item.tenantId === tenantId).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 };
 
 export const dbSaveAuditLog = (log: AuditLog): void => {
-  const list = getList<AuditLog>('sh_ufe_audit_logs', MOCK_AUDIT_LOGS);
+  const list = getList<AuditLog>('sh_ufe_audit_logs', seed(MOCK_AUDIT_LOGS));
   list.unshift(log);
   saveList('sh_ufe_audit_logs', list);
   window.dispatchEvent(new Event('sh_data_updated'));

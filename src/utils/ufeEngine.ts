@@ -13,7 +13,7 @@ import type {
 } from '../data/ufeMockData';
 import {
   dbGetCOA,
-  dbSaveCOA,
+  dbGetPayments,
   dbGetJournalEntries,
   dbSaveJournalEntry,
   dbGetInvoices,
@@ -130,30 +130,8 @@ export const postJournalEntry = (input: PostJournalEntryInput): JournalEntry => 
     periodId
   };
 
-  // 4. Update COA account current balances
-  const coa = dbGetCOA(input.tenantId);
-  const updatedCOA = coa.map(acc => {
-    const matchingLines = input.lines.filter(l => l.accountId === acc.accountId);
-    if (matchingLines.length === 0) return acc;
-
-    let balanceDelta = 0;
-    const normal = getNormalBalanceType(acc.type);
-
-    matchingLines.forEach(line => {
-      if (normal === 'debit') {
-        balanceDelta += line.type === 'debit' ? line.amount : -line.amount;
-      } else {
-        balanceDelta += line.type === 'credit' ? line.amount : -line.amount;
-      }
-    });
-
-    return {
-      ...acc,
-      currentBalance: Number((acc.currentBalance + balanceDelta).toFixed(2))
-    };
-  });
-
-  dbSaveCOA(input.tenantId, updatedCOA);
+  // 4. Save the entry. Account balances are worked out from the journal when read (dbGetCOA),
+  //    so two devices posting at once can't overwrite each other's totals.
   dbSaveJournalEntry(journalEntry);
 
   logUFEAudit(
@@ -217,9 +195,9 @@ export const generateInvoice = (input: CreateInvoiceInput): UFEInvoice => {
   taxTotal = Number(taxTotal.toFixed(2));
   const grandTotal = Number((subtotal + taxTotal).toFixed(2));
 
-  const count = dbGetInvoices(input.tenantId).length + 1;
-  const invoiceNumber = `INV-${new Date().getFullYear()}-${String(count).padStart(4, '0')}`;
-  const invoiceId = `inv_${Date.now()}`;
+  // Time-based so two devices offline never hand out the same number.
+  const invoiceNumber = `INV-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  const invoiceId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   // Build Double Entry lines:
   // Debit: Accounts Receivable (1200) -> grandTotal
@@ -322,7 +300,7 @@ export const recordPayment = (input: RecordPaymentInput): UFEPayment => {
     throw new Error(`Payment amount (GH₵ ${paymentAmt.toFixed(2)}) exceeds balance due (GH₵ ${invoice.balanceDue.toFixed(2)}).`);
   }
 
-  const paymentId = `pay_${Date.now()}`;
+  const paymentId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const coa = dbGetCOA(input.tenantId);
   const payAccount = coa.find(a => a.accountId === input.paymentAccountId) || { name: 'Cash/Bank Account' };
 
@@ -547,6 +525,7 @@ export const paySupplierBill = (
   if (!bill) throw new Error(`Supplier bill '${billId}' not found.`);
 
   const payAmt = Number(amount.toFixed(2));
+  if (!(payAmt > 0)) throw new Error('Payment amount must be greater than 0.');
   if (payAmt > bill.balanceDue + 0.01) throw new Error(`Payment exceeds bill balance due.`);
 
   const coa = dbGetCOA(tenantId);
@@ -769,8 +748,8 @@ export const runDailyReconciliation = (tenantId: string) => {
     calculatedBalances[a.accountId] = a.openingBalance;
   });
 
+  // Every entry counts, reversed originals too: the reversal entry cancels them out.
   entries.forEach(je => {
-    if (je.isReversed) return;
     je.lines.forEach(l => {
       const acc = coa.find(a => a.accountId === l.accountId);
       if (!acc) return;
@@ -784,6 +763,15 @@ export const runDailyReconciliation = (tenantId: string) => {
   });
 
   const discrepancies: { accountId: string; name: string; stored: number; calculated: number; diff: number }[] = [];
+
+  // Every journal entry must balance on its own.
+  entries.forEach(je => {
+    const dr = je.lines.reduce((s, l) => s + (l.type === 'debit' ? l.amount : 0), 0);
+    const cr = je.lines.reduce((s, l) => s + (l.type === 'credit' ? l.amount : 0), 0);
+    if (Math.abs(dr - cr) > 0.01) {
+      discrepancies.push({ accountId: je.entryId, name: `Unbalanced entry ${je.reference}`, stored: Number(dr.toFixed(2)), calculated: Number(cr.toFixed(2)), diff: Number(Math.abs(dr - cr).toFixed(2)) });
+    }
+  });
 
   coa.forEach(a => {
     const calc = Number((calculatedBalances[a.accountId] || 0).toFixed(2));
@@ -814,6 +802,11 @@ export const reverseJournalEntry = (tenantId: string, entryId: string, reason: s
   if (!targetEntry) throw new Error(`Journal Entry '${entryId}' not found.`);
   if (targetEntry.isReversed) throw new Error(`Journal Entry '${entryId}' has already been reversed.`);
 
+  const invoiceForEntry = dbGetInvoices(tenantId).find(i => i.journalEntryId === targetEntry.entryId);
+  if (invoiceForEntry && invoiceForEntry.amountPaid > 0.001) {
+    throw new Error(`Invoice ${invoiceForEntry.invoiceNumber} has payments on it. Reverse those payments first.`);
+  }
+
   const periodId = targetEntry.periodId;
   if (!isPeriodOpen(periodId, tenantId)) {
     throw new Error(`Cannot reverse entry in a CLOSED fiscal period [${periodId}].`);
@@ -842,6 +835,22 @@ export const reverseJournalEntry = (tenantId: string, entryId: string, reason: s
     isReversed: true,
     reversalEntryId: reversalJe.entryId
   });
+
+  // Keep the invoice in step with the books.
+  const invoices = dbGetInvoices(tenantId);
+  const reversedInvoice = invoices.find(i => i.journalEntryId === targetEntry.entryId);
+  if (reversedInvoice) {
+    dbSaveInvoice({ ...reversedInvoice, status: 'Cancelled', balanceDue: 0 });
+  }
+  const reversedPayment = dbGetPayments(tenantId).find(p => p.journalEntryId === targetEntry.entryId);
+  if (reversedPayment) {
+    const inv = invoices.find(i => i.invoiceId === reversedPayment.invoiceId);
+    if (inv && inv.status !== 'Cancelled') {
+      const amountPaid = Number(Math.max(0, inv.amountPaid - reversedPayment.amount).toFixed(2));
+      const balanceDue = Number((inv.grandTotal - amountPaid).toFixed(2));
+      dbSaveInvoice({ ...inv, amountPaid, balanceDue, status: amountPaid <= 0 ? 'Sent' : 'Partially Paid' });
+    }
+  }
 
   logUFEAudit(
     tenantId,

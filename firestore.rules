@@ -64,7 +64,8 @@ service cloud.firestore {
     match /students/{id} {
       allow read: if (isStaff() && inMySchool())
                   || (isParent() && inMySchool() && resource.data.parentId == request.auth.uid);
-      allow create: if isStaff() && role() in ['Owner', 'Admin'] && staysInMySchool();
+      // Headmaster approves enrolments, which creates the student record.
+      allow create: if isStaff() && role() in ['Owner', 'Admin', 'Headmaster'] && staysInMySchool();
       allow delete: if isStaff() && role() in ['Owner', 'Admin'] && inMySchool();
       allow update: if isStaff() && inMySchool() && staysInMySchool()
                     && (role() in ['Owner', 'Admin']
@@ -98,17 +99,24 @@ service cloud.firestore {
                             && isStaff() && role() in ['Owner', 'Admin']
                             && staysInMySchool() && (resource == null || inMySchool());
 
-      // Writes for the general school collections (not users, students, payroll, audit log).
+      // Writes for the general school collections (not users, students, payroll, audit log, journal).
       allow create, update: if c in ['grades', 'feeTransactions', 'classes', 'subjects', 'timetable',
                                      'attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments',
                                      'tenants', 'chartOfAccounts', 'taxRates', 'fiscalPeriods', 'invoices',
-                                     'payments', 'expenses', 'supplierInvoices', 'journalEntries']
+                                     'payments', 'expenses', 'supplierInvoices']
                             && isStaff() && staysInMySchool() && (resource == null || inMySchool()) && canWrite(c);
-      allow delete: if c in ['grades', 'feeTransactions', 'classes', 'subjects', 'timetable',
-                             'attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments',
-                             'tenants', 'chartOfAccounts', 'taxRates', 'fiscalPeriods', 'invoices',
-                             'payments', 'expenses', 'supplierInvoices', 'journalEntries']
+      // Money records are never deleted; mistakes are reversed so the audit trail stays whole.
+      allow delete: if c in ['grades', 'classes', 'subjects', 'timetable',
+                             'attendance', 'lessonPlans', 'approvals', 'tasks', 'assignments']
                     && isStaff() && inMySchool() && canWrite(c);
+
+      // The journal is append-only: post new entries; afterwards only mark one as reversed.
+      allow create: if c == 'journalEntries' && isStaff()
+                    && role() in ['Owner', 'Admin', 'Headmaster', 'Cashier'] && staysInMySchool();
+      allow update: if c == 'journalEntries' && isStaff()
+                    && role() in ['Owner', 'Admin', 'Headmaster', 'Cashier']
+                    && inMySchool() && staysInMySchool()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isReversed', 'reversalEntryId', 'id']);
     }
 
     // ------------------------------------------------------- audit log: append-only

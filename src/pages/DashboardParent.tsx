@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { dbGetStudents, dbGetGrades, dbGetTransactions, dbGetAttendance, dbRecordPayment, dbGetUsers } from '../dbAdapter';
+import { dbGetStudents, dbGetGrades, dbGetTransactions, dbGetAttendance, dbGetUsers } from '../dbAdapter';
 import type { Student, Grade, FeeTransaction, User } from '../data/mockData';
 import { useAuth } from '../context/AuthContext';
 import { StudentProfileModal } from '../components/StudentProfileModal';
-import { Users, DollarSign, TrendingUp, ClipboardCheck, Smartphone, Banknote, CheckCircle, Eye, FileText } from 'lucide-react';
+import { Users, DollarSign, TrendingUp, ClipboardCheck, Eye, FileText } from 'lucide-react';
 import { generateParentReport } from '../utils/reportGenerator';
 import { calculateWAECGrade } from '../data/mockData';
 
@@ -15,11 +15,6 @@ export const DashboardParent = ({ tab }: Props) => {
   const [selectedWard, setSelectedWard] = useState<Student | null>(null);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [transactions, setTransactions] = useState<FeeTransaction[]>([]);
-  const [payAmount, setPayAmount] = useState('');
-  const [payMethod, setPayMethod] = useState<'Cash' | 'MoMo'>('MoMo');
-  const [payItems, setPayItems] = useState('Term 1 Tuition');
-  const [paying, setPaying] = useState(false);
-  const [lastReceipt, setLastReceipt] = useState<FeeTransaction | null>(null);
   const [showPayDrawer, setShowPayDrawer] = useState(false);
   const [showLinkForm, setShowLinkForm] = useState(false);
   const [wardInputName, setWardInputName] = useState('');
@@ -52,22 +47,6 @@ export const DashboardParent = ({ tab }: Props) => {
 
   const presentCount = wardAttendance.filter(a => selectedWard && (a.records[selectedWard.studentId] === 'Present' || a.records[selectedWard.studentId] === 'Late')).length;
   const attRate = wardAttendance.length > 0 ? Math.round((presentCount / wardAttendance.length) * 1000) / 10 : (selectedWard?.attendanceRate || 0);
-
-  const handlePayment = async () => {
-    if (!selectedWard || !payAmount || parseFloat(payAmount) <= 0) return;
-    setPaying(true);
-    await new Promise(r => setTimeout(r, 600));
-    try {
-      const tx = dbRecordPayment(selectedWard.studentId, parseFloat(payAmount), payMethod, payItems);
-      setLastReceipt(tx);
-      setWards(dbGetStudents().filter(s => s.parentId === currentUser?.uid));
-      setSelectedWard(prev => prev ? { ...prev, currentBalance: Math.max(0, prev.currentBalance - parseFloat(payAmount)) } : null);
-      setTransactions(dbGetTransactions());
-      setPayAmount('');
-      setShowPayDrawer(false);
-    } catch (e) { console.error(e); }
-    setPaying(false);
-  };
 
   const handleVerifyAndLinkWard = (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,7 +195,7 @@ export const DashboardParent = ({ tab }: Props) => {
           {wards.map(w => (
             <button
               key={w.studentId}
-              onClick={() => { setSelectedWard(w); setLastReceipt(null); }}
+              onClick={() => setSelectedWard(w)}
               style={{
                 padding: '0.4rem 1rem', borderRadius: 'var(--radius-sm)',
                 background: selectedWard?.studentId === w.studentId ? 'var(--accent-primary)' : 'var(--bg-secondary)',
@@ -265,9 +244,9 @@ export const DashboardParent = ({ tab }: Props) => {
               </button>
               <button
                 className="btn btn-primary"
-                onClick={() => { setShowPayDrawer(v => !v); setLastReceipt(null); }}
+                onClick={() => setShowPayDrawer(v => !v)}
               >
-                <DollarSign size={16} /> {showPayDrawer ? 'Close' : 'Pay Fees'}
+                <DollarSign size={16} /> {showPayDrawer ? 'Close' : 'How to Pay'}
               </button>
             </div>
           </div>
@@ -275,41 +254,16 @@ export const DashboardParent = ({ tab }: Props) => {
           {/* Pay Drawer */}
           {showPayDrawer && (
             <div className="glass-card animate-fade-in" style={{ padding: '1.5rem' }}>
-              <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1rem' }}>Pay Outstanding Balance</h3>
+              <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1rem' }}>How to Pay Fees</h3>
               <div style={{ fontSize: '0.85rem', marginBottom: '0.75rem', padding: '0.6rem 0.75rem', background: 'rgba(239,68,68,0.08)', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(239,68,68,0.2)' }}>
                 <span style={{ color: '#ef4444', fontWeight: 700 }}>Outstanding: GHS {selectedWard.currentBalance.toLocaleString()}</span>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.3rem' }}>Amount (GHS)</label>
-                  <input className="input-field" type="number" placeholder="0.00" value={payAmount} onChange={e => setPayAmount(e.target.value)} />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.3rem' }}>Payment Method</label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    {(['MoMo', 'Cash'] as const).map(m => (
-                      <button key={m} onClick={() => setPayMethod(m)}
-                        style={{ flex: 1, padding: '0.5rem', borderRadius: 'var(--radius-sm)', border: `2px solid ${payMethod === m ? 'var(--accent-primary)' : 'var(--glass-border)'}`, background: payMethod === m ? 'rgba(99,102,241,0.1)' : 'var(--bg-secondary)', color: payMethod === m ? 'var(--accent-primary)' : 'var(--text-secondary)', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', transition: 'all 0.2s' }}>
-                        {m === 'MoMo' ? <Smartphone size={16} /> : <Banknote size={16} />} {m}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.3rem' }}>For</label>
-                  <input className="input-field" value={payItems} onChange={e => setPayItems(e.target.value)} />
-                </div>
-                <button className="btn btn-primary" onClick={handlePayment} disabled={paying || !payAmount || parseFloat(payAmount) <= 0}>
-                  {paying ? '⏳ Processing…' : <><CheckCircle size={16} /> Confirm Payment</>}
-                </button>
+              {/* No payment gateway is connected yet, so parents cannot mark fees as paid themselves.
+                  The cashier records each payment and the receipt appears under Payment History. */}
+              <div style={{ fontSize: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                <p>Pay at the school's bursar office, or by MoMo to the school's official number.</p>
+                <p>The cashier records your payment, and the receipt then appears in this app with the new balance.</p>
               </div>
-              {lastReceipt && (
-                <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'rgba(34,197,94,0.1)', border: '1px solid #22c55e', borderRadius: 'var(--radius-sm)', fontSize: '0.82rem' }}>
-                  <p style={{ fontWeight: 700, color: '#22c55e', marginBottom: '0.25rem' }}>✓ Payment Confirmed</p>
-                  <p><strong>Receipt:</strong> {lastReceipt.receiptNumber}</p>
-                  <p><strong>Amount:</strong> GHS {lastReceipt.amountPaid.toLocaleString()} via {lastReceipt.paymentMethod}</p>
-                </div>
-              )}
             </div>
           )}
 

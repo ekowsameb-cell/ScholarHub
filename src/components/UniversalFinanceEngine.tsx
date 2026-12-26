@@ -14,7 +14,7 @@ import type {
   UFESupplierBill, FiscalPeriod, AuditLog
 } from '../data/ufeMockData';
 import {
-  dbGetTenant, dbGetCOA, dbGetJournalEntries, dbGetInvoices,
+  dbGetTenant, dbGetCurrentTenantId, dbGetCOA, dbGetJournalEntries, dbGetInvoices,
   dbGetPayments, dbGetExpenses, dbGetSupplierBills, dbGetFiscalPeriods,
   dbGetAuditLogs, dbSaveCOA
 } from '../dbAdapter';
@@ -26,7 +26,7 @@ import {
 
 export const UniversalFinanceEngine: React.FC = () => {
   const { currentUser } = useAuth();
-  const tenantId = 'school_kingsway_001';
+  const tenantId = dbGetCurrentTenantId();
   const tenant = dbGetTenant(tenantId);
 
   // Active Screen / Tab
