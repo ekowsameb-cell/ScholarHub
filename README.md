@@ -54,7 +54,7 @@ The Owner then opens the app, enters that email and presses **Set or reset passw
 the Admin registers staff in the app, the Owner approves them, and the `syncUserAccount` function
 creates their sign-in account; they too use **Set or reset password** the first time.
 
-Security-rules tests run in the Firestore emulator (needs Java): `cd tests && npm ci && npm test`.
+Security-rules tests (Firestore and Storage) run in the Firebase emulators (needs Java): `cd tests && npm ci && npm test`.
 
 ## Deploy
 Push to `main` → GitHub Actions builds and deploys to Firebase Hosting
